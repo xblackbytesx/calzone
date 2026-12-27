@@ -9,6 +9,7 @@ import android.content.OperationApplicationException
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.os.TransactionTooLargeException
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.GroupMembership
 import android.provider.ContactsContract.CommonDataKinds.Photo
@@ -413,6 +414,9 @@ class ContactsBridge(private val context: Context, private val core: Core) : Mir
         if (updated == 0) cr.insert(Settings.CONTENT_URI.asAdapter(a), values)
     }
 
+    /** One contact's operations. Back references count from the start of what is applied, so they are made for a place (`from`) in it. */
+    private class Ops(val count: Int, val from: (first: Int) -> List<ContentProviderOperation>)
+
     /**
      * Writes raw contacts in batches. Each contact's operations start with
      * a check that it is still clean (or still new), so a contact someone
@@ -425,7 +429,7 @@ class ContactsBridge(private val context: Context, private val core: Core) : Mir
         private val books: Map<String, Collection>,
     ) {
         val groups = GroupIds(a)
-        private val batch = mutableListOf<List<ContentProviderOperation>>()
+        private val batch = mutableListOf<Ops>()
         private var size = 0
 
         /** Written this run but not yet in `known` (inserted in a batch not applied yet). */
@@ -456,79 +460,94 @@ class ContactsBridge(private val context: Context, private val core: Core) : Mir
             if (existing?.dirty == true && !force) return
             val readOnly = books[book]?.readOnly == true
             val rows = dataRows(row, groups::id)
-            // A contact's operations stay in one batch: its back reference counts from the batch's start.
+            // A contact's operations stay in one batch.
             if (size + rows.size + 3 > BATCH) flush()
-            val ops = mutableListOf<ContentProviderOperation>()
-            if (existing == null) {
-                ops += ContentProviderOperation.newInsert(RawContacts.CONTENT_URI.asAdapter(a))
-                    .withValue(RawContacts.ACCOUNT_NAME, a.name)
-                    .withValue(RawContacts.ACCOUNT_TYPE, a.type)
-                    .withValue(RawContacts.SOURCE_ID, name)
-                    .withValue(RawContacts.SYNC1, book)
-                    .withValue(RawContacts.RAW_CONTACT_IS_READ_ONLY, if (readOnly) 1 else 0)
-                    .build()
-                for (d in rows) {
-                    ops += ContentProviderOperation.newInsert(Data.CONTENT_URI.asAdapter(a))
-                        .withValueBackReference(Data.RAW_CONTACT_ID, size)
-                        .withValue(Data.MIMETYPE, d.mime)
-                        .withValues(d.values.toValues())
-                        .build()
-                }
-                inserted += key
-            } else {
-                val id = existing.id
-                if (!force) {
-                    ops += ContentProviderOperation.newAssertQuery(raw(id).asAdapter(a))
-                        .withSelection("${RawContacts.DIRTY} = 0", null)
-                        .withExpectedCount(1)
-                        .build()
-                }
-                ops += ContentProviderOperation.newDelete(Data.CONTENT_URI.asAdapter(a))
-                    .withSelection(
-                        "${Data.RAW_CONTACT_ID} = ? AND ${Data.MIMETYPE} IN (${OWNED_MIMES.joinToString(",") { "?" }})",
-                        arrayOf(id.toString()) + OWNED_MIMES,
-                    )
-                    .build()
-                ops += ContentProviderOperation.newUpdate(raw(id).asAdapter(a))
-                    .withValue(RawContacts.SYNC1, book)
-                    .withValue(RawContacts.RAW_CONTACT_IS_READ_ONLY, if (readOnly) 1 else 0)
-                    .withValue(RawContacts.DIRTY, 0)
-                    .build()
-                for (d in rows) {
-                    ops += ContentProviderOperation.newInsert(Data.CONTENT_URI.asAdapter(a))
-                        .withValue(Data.RAW_CONTACT_ID, id)
-                        .withValue(Data.MIMETYPE, d.mime)
-                        .withValues(d.values.toValues())
-                        .build()
-                }
-            }
-            add(ops)
+            add(if (existing == null) inserts(book, name, readOnly, rows) else updates(existing.id, book, readOnly, rows, force))
+            if (existing == null) inserted += key
             if (row.photo?.let(::hash) != existing?.photoHash || force) photoQueue[key] = row.photo
         }
 
-        fun remove(id: Long) {
-            add(listOf(ContentProviderOperation.newDelete(raw(id).asAdapter(a)).build()))
+        private fun inserts(book: String, name: String, readOnly: Boolean, rows: List<DataRow>) = Ops(1 + rows.size) { first ->
+            buildList {
+                add(
+                    ContentProviderOperation.newInsert(RawContacts.CONTENT_URI.asAdapter(a))
+                        .withValue(RawContacts.ACCOUNT_NAME, a.name)
+                        .withValue(RawContacts.ACCOUNT_TYPE, a.type)
+                        .withValue(RawContacts.SOURCE_ID, name)
+                        .withValue(RawContacts.SYNC1, book)
+                        .withValue(RawContacts.RAW_CONTACT_IS_READ_ONLY, if (readOnly) 1 else 0)
+                        .build(),
+                )
+                for (d in rows) add(dataInsert(d).withValueBackReference(Data.RAW_CONTACT_ID, first).build())
+            }
         }
 
-        private fun add(ops: List<ContentProviderOperation>) {
+        private fun updates(id: Long, book: String, readOnly: Boolean, rows: List<DataRow>, force: Boolean): Ops {
+            val ops = buildList {
+                if (!force) {
+                    add(
+                        ContentProviderOperation.newAssertQuery(raw(id).asAdapter(a))
+                            .withSelection("${RawContacts.DIRTY} = 0", null)
+                            .withExpectedCount(1)
+                            .build(),
+                    )
+                }
+                add(
+                    ContentProviderOperation.newDelete(Data.CONTENT_URI.asAdapter(a))
+                        .withSelection(
+                            "${Data.RAW_CONTACT_ID} = ? AND ${Data.MIMETYPE} IN (${OWNED_MIMES.joinToString(",") { "?" }})",
+                            arrayOf(id.toString()) + OWNED_MIMES,
+                        )
+                        .build(),
+                )
+                add(
+                    ContentProviderOperation.newUpdate(raw(id).asAdapter(a))
+                        .withValue(RawContacts.SYNC1, book)
+                        .withValue(RawContacts.RAW_CONTACT_IS_READ_ONLY, if (readOnly) 1 else 0)
+                        .withValue(RawContacts.DIRTY, 0)
+                        .build(),
+                )
+                for (d in rows) add(dataInsert(d).withValue(Data.RAW_CONTACT_ID, id).build())
+            }
+            return Ops(ops.size) { ops }
+        }
+
+        private fun dataInsert(d: DataRow) = ContentProviderOperation.newInsert(Data.CONTENT_URI.asAdapter(a))
+            .withValue(Data.MIMETYPE, d.mime)
+            .withValues(d.values.toValues())
+
+        fun remove(id: Long) {
+            add(Ops(1) { listOf(ContentProviderOperation.newDelete(raw(id).asAdapter(a)).build()) })
+        }
+
+        private fun add(ops: Ops) {
             batch += ops
-            size += ops.size
+            size += ops.count
             if (size >= BATCH) flush()
         }
 
         fun flush() {
             if (batch.isEmpty()) return
-            val all = ArrayList(batch.flatten())
-            try {
-                cr.applyBatch(ContactsContract.AUTHORITY, all)
-            } catch (e: OperationApplicationException) {
-                // Someone edited one of them meanwhile: apply the others one by one.
-                for (ops in batch) {
-                    runCatching { cr.applyBatch(ContactsContract.AUTHORITY, ArrayList(ops)) }
-                }
+            val all = ArrayList<ContentProviderOperation>(size)
+            for (ops in batch) all += ops.from(all.size)
+            if (!applied(all)) {
+                // Someone edited one of them meanwhile, or Android refuses it: apply the others one by one.
+                for (ops in batch) if (!applied(ArrayList(ops.from(0)))) Log.w(TAG, "a contact was not written to Android")
             }
             batch.clear()
             size = 0
+        }
+
+        /** False when these operations cannot be applied as they are; anything else (Android itself failing) is thrown. */
+        private fun applied(ops: ArrayList<ContentProviderOperation>): Boolean = try {
+            cr.applyBatch(ContactsContract.AUTHORITY, ops)
+            true
+        } catch (_: OperationApplicationException) {
+            false
+        } catch (_: TransactionTooLargeException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
         }
 
         private fun lookup(book: String, name: String): Raw? =
@@ -543,7 +562,8 @@ class ContactsBridge(private val context: Context, private val core: Core) : Mir
          */
         fun photos() {
             flush()
-            val waiting = mutableMapOf<Long, String>()
+            // Each photo written, with the file id of the one it replaces.
+            val waiting = mutableMapOf<Long, String?>()
             for ((key, photo) in photoQueue) {
                 val r = lookup(key.first, key.second) ?: continue
                 if (r.dirty) continue
@@ -561,6 +581,7 @@ class ContactsBridge(private val context: Context, private val core: Core) : Mir
                     }, null, null)
                     continue
                 }
+                val before = photoFile(r.id)
                 val bytes = runCatching { Base64.getMimeDecoder().decode(photo) }.getOrNull() ?: continue
                 val written = runCatching {
                     cr.openAssetFileDescriptor(Uri.withAppendedPath(raw(r.id), RawContacts.DisplayPhoto.CONTENT_DIRECTORY).asAdapter(a), "rw")
@@ -570,13 +591,14 @@ class ContactsBridge(private val context: Context, private val core: Core) : Mir
                     put(RawContacts.SYNC2, hash(photo))
                     put(RawContacts.SYNC3, PENDING)
                 }, null, null)
-                if (written) waiting[r.id] = photo
+                if (written) waiting[r.id] = before
             }
             photoQueue.clear()
             val until = System.currentTimeMillis() + PHOTO_WAIT_MS
             while (waiting.isNotEmpty() && System.currentTimeMillis() < until) {
-                for (id in waiting.keys.toList()) {
-                    val file = photoFile(id) ?: continue
+                for ((id, before) in waiting.toMap()) {
+                    // The old photo stays until the new one is ready: its id would make the new one look like an edit.
+                    val file = photoFile(id)?.takeIf { it != before } ?: continue
                     cr.update(raw(id).asAdapter(a), ContentValues().apply {
                         put(RawContacts.SYNC3, file)
                         put(RawContacts.DIRTY, 0)

@@ -2,6 +2,7 @@ package com.xblackbytesx.calzone.sync
 
 import android.accounts.AbstractAccountAuthenticator
 import android.accounts.Account
+import android.accounts.AccountManager
 import android.accounts.AccountAuthenticatorResponse
 import android.app.Service
 import android.content.AbstractThreadedSyncAdapter
@@ -19,6 +20,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.xblackbytesx.calzone.MainActivity
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -35,9 +37,13 @@ private fun runner(context: Context): SyncRunner =
     EntryPointAccessors.fromApplication(context.applicationContext, SyncEntryPoint::class.java).runner()
 
 /** The account exists so the sync adapters have something to hang on; it has no credentials of its own. */
-class Authenticator(context: Context) : AbstractAccountAuthenticator(context) {
+class Authenticator(private val context: Context) : AbstractAccountAuthenticator(context) {
     override fun editProperties(r: AccountAuthenticatorResponse?, t: String?): Bundle? = null
-    override fun addAccount(r: AccountAuthenticatorResponse?, t: String?, a: String?, f: Array<out String>?, o: Bundle?): Bundle? = null
+
+    /** "Add account" in Android's settings: the app itself, which asks to sign in. Null would leave the settings waiting. */
+    override fun addAccount(r: AccountAuthenticatorResponse?, t: String?, a: String?, f: Array<out String>?, o: Bundle?): Bundle =
+        Bundle().apply { putParcelable(AccountManager.KEY_INTENT, Intent(context, MainActivity::class.java)) }
+
     override fun confirmCredentials(r: AccountAuthenticatorResponse?, a: Account?, o: Bundle?): Bundle? = null
     override fun getAuthToken(r: AccountAuthenticatorResponse?, a: Account?, t: String?, o: Bundle?): Bundle? = null
     override fun getAuthTokenLabel(t: String?): String? = null
@@ -55,15 +61,20 @@ class AuthenticatorService : Service() {
 
 /**
  * Android's trigger (decision 45): an edit in Fossify or Contacts (upload),
- * their refresh, our own request, the daily sync. It only starts the
- * engine; mirroring into Android's tables comes with the bridge (steps 5
- * and 6). The result tells Android whether to retry with backoff.
+ * their refresh, our own request, the daily sync. The result tells
+ * Android whether to retry with backoff.
  */
 class EngineSyncAdapter(context: Context) : AbstractThreadedSyncAdapter(context, true) {
     override fun onPerformSync(account: Account, extras: Bundle, authority: String, provider: ContentProviderClient, result: SyncResult) {
-        when (val o = runBlocking { runner(context).run() }) {
+        val outcome = try {
+            runBlocking { runner(context).run() }
+        } catch (_: InterruptedException) {
+            // Android called the sync off (the network went, it took too long). Uncaught, this would end the app.
+            return
+        }
+        when (outcome) {
             is Outcome.Ok, Outcome.NotSignedIn -> {}
-            is Outcome.Failed -> when (o.problem) {
+            is Outcome.Failed -> when (outcome.problem) {
                 // Android retries later with backoff.
                 Problem.OFFLINE -> result.stats.numIoExceptions++
                 Problem.SIGNED_OUT -> result.stats.numAuthExceptions++

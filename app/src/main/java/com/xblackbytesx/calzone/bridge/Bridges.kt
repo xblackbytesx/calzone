@@ -5,7 +5,11 @@ import com.xblackbytesx.calzone.core.Core
 import com.xblackbytesx.calzone.prefs.Prefs
 import android.accounts.Account as AndroidAccount
 
-/** One run's writes into Android, after the engine ran. */
+/**
+ * One run's writes into Android, after the engine ran. An object that
+ * cannot be written is logged and left out; anything thrown means Android
+ * itself failed, and the bridge writes everything again next time.
+ */
 interface Pass {
     /** Mirror one object the server changed, when it is in one of this bridge's collections. */
     fun write(collection: String, name: String)
@@ -33,8 +37,10 @@ interface Mirror {
  * outbound halves before it, then one pass over the store's local change
  * log, each change handed to the bridge whose collection it is in. The log
  * is read once, so a bridge without access (or one that failed) writes
- * everything again on its next good run instead of missing a change. A
- * failure is logged without content and never stops a sync.
+ * everything again on its next good run instead of missing a change. It is
+ * forgotten only after both bridges finished: when the app is ended before
+ * that, the next run reads the same changes again. A failure is logged
+ * without content and never stops a sync.
  */
 class Bridges(private val core: Core, calendar: CalendarBridge, contacts: ContactsBridge) {
     private val all: List<Mirror> = listOf(calendar, contacts)
@@ -47,47 +53,47 @@ class Bridges(private val core: Core, calendar: CalendarBridge, contacts: Contac
     }
 
     suspend fun inbound(a: AndroidAccount, prefs: Prefs) {
-        val passes = mutableListOf<Pass>()
+        val passes = mutableMapOf<Mirror, Pass>()
+        suspend fun failed(m: Mirror, e: Exception) {
+            Log.w(TAG, "${m.javaClass.simpleName}: ${e.javaClass.simpleName}")
+            passes -= m
+            guarded(m) { m.forget() }
+        }
         for (m in all) {
             if (!m.permitted()) {
                 guarded(m) { m.forget() }
                 continue
             }
             try {
-                passes += m.begin(a, prefs)
+                passes[m] = m.begin(a, prefs)
             } catch (e: Exception) {
-                Log.w(TAG, "${m.javaClass.simpleName}: ${e.javaClass.simpleName}")
-                guarded(m) { m.forget() }
+                failed(m, e)
             }
         }
-        try {
-            while (true) {
-                val changes = core.localChanges(0, 500)
-                if (changes.isEmpty()) break
-                for (ch in changes) {
-                    val name = ch.name ?: continue
-                    for (p in passes) {
-                        try {
-                            p.write(ch.collection, name)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "a change was not written to Android: ${e.javaClass.simpleName}")
-                        }
+        var read = 0L
+        while (true) {
+            val changes = core.localChanges(read, 500)
+            if (changes.isEmpty()) break
+            for (ch in changes) {
+                val name = ch.name ?: continue
+                for ((m, p) in passes.toMap()) {
+                    try {
+                        p.write(ch.collection, name)
+                    } catch (e: Exception) {
+                        failed(m, e)
                     }
                 }
-                core.forgetLocalChanges(changes.last().seq)
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "the change log: ${e.javaClass.simpleName}")
-            for (m in all) guarded(m) { m.forget() }
-            return
+            read = changes.last().seq
         }
-        for (p in passes) {
+        for ((m, p) in passes.toMap()) {
             try {
                 p.finish()
             } catch (e: Exception) {
-                Log.w(TAG, "finishing a pass: ${e.javaClass.simpleName}")
+                failed(m, e)
             }
         }
+        core.forgetLocalChanges(read)
     }
 
     private inline fun guarded(m: Mirror, block: () -> Unit) {

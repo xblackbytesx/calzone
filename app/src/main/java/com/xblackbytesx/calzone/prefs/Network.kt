@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 
 /**
@@ -27,4 +28,16 @@ object Network {
     fun appSettings(context: Context): Intent =
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+}
+
+/**
+ * Android 17's local network permission. Without it a server on the home
+ * network or a VPN is out of reach, by name and by address, and nothing
+ * says so: connecting just times out. Public servers work either way.
+ */
+object LocalNetwork {
+    const val PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+
+    fun granted(context: Context): Boolean =
+        Build.VERSION.SDK_INT < 37 || context.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
 }

@@ -17,6 +17,7 @@ import com.xblackbytesx.calzone.prefs.PrefsStore
 import com.xblackbytesx.calzone.reminders.Reminders
 import com.xblackbytesx.calzone.widget.Widgets
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -94,10 +95,24 @@ class SyncRunner(
         )
     }
 
-    suspend fun run(): Outcome = mutex.withLock {
-        val s = session.current() ?: return@withLock Outcome.NotSignedIn
+    /**
+     * Signing in or out: never during a run, which would put what it
+     * fetched back into the store that was just wiped.
+     */
+    suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
+
+    /** Waiting for its turn can be canceled; a run that started always finishes, so the bridges never stop halfway. */
+    suspend fun run(): Outcome = mutex.withLock { withContext(NonCancellable) { locked() } }
+
+    private suspend fun locked(): Outcome {
+        val s = session.current()
+        if (s == null) {
+            if (!session.signedIn.first()) return Outcome.NotSignedIn
+            // The Keystore lost the token's key: only signing in again helps, so say so.
+            return Outcome.Failed(Problem.SIGNED_OUT, "the token cannot be read").also { record(it) }
+        }
         running.value = true
-        try {
+        return try {
             val account = AndroidAccounts.current(context)
             val outcome = withContext(Dispatchers.IO) {
                 val shown = prefs.prefs.first()

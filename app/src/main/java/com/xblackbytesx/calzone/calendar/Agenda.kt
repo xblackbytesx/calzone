@@ -42,7 +42,7 @@ fun agendaDays(items: List<Occurrence>, from: LocalDate, to: LocalDate, today: L
             byDay.getOrPut(day) { mutableListOf() } += AgendaEntry(o, time)
         }
     }
-    if (today >= from && today < to) byDay.getOrPut(today) { mutableListOf() }
+    if (today >= from && today < to) byDay.putIfAbsent(today, mutableListOf())
     return byDay.map { (day, entries) -> AgendaDay(day, entries.sortedWith(order)) }
 }
 

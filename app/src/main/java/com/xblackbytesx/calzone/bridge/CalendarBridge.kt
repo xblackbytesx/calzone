@@ -90,8 +90,13 @@ class CalendarBridge(private val context: Context, private val core: Core) : Mir
             val values = calendarValues(c, a)
             val id = byCollection[c.id]
             if (id != null) {
-                cr.update(ContentUris.calendar(id).asAdapter(a), values, null, null)
+                val uri = ContentUris.calendar(id).asAdapter(a)
+                // Only when something differs: each update wakes every calendar app and widget.
+                if (!holds(uri, values)) cr.update(uri, values, null, null)
             } else {
+                // Shown and synced from the start; after that they are the other apps' switches.
+                values.put(Calendars.VISIBLE, 1)
+                values.put(Calendars.SYNC_EVENTS, 1)
                 cr.insert(Calendars.CONTENT_URI.asAdapter(a), values)?.let { uri ->
                     byCollection[c.id] = uri.lastPathSegment!!.toLong()
                     fresh += c.id
@@ -109,6 +114,13 @@ class CalendarBridge(private val context: Context, private val core: Core) : Mir
         return byCollection to fresh
     }
 
+    /** Whether the row at `uri` already has these values. */
+    private fun holds(uri: Uri, values: ContentValues): Boolean {
+        val columns = values.keySet().toTypedArray()
+        return cr.query(uri, columns, null, null, null)
+            ?.use { c -> c.moveToFirst() && columns.indices.all { c.getString(it) == values.getAsString(columns[it]) } } ?: false
+    }
+
     private fun calendarValues(c: Collection, a: AndroidAccount) = ContentValues().apply {
         put(Calendars.ACCOUNT_NAME, a.name)
         put(Calendars.ACCOUNT_TYPE, a.type)
@@ -119,8 +131,6 @@ class CalendarBridge(private val context: Context, private val core: Core) : Mir
         // Read-only where the person may only read, or it is a subscribed feed.
         put(Calendars.CALENDAR_ACCESS_LEVEL, if (c.readOnly) Calendars.CAL_ACCESS_READ else Calendars.CAL_ACCESS_OWNER)
         put(Calendars.OWNER_ACCOUNT, a.name)
-        put(Calendars.VISIBLE, 1)
-        put(Calendars.SYNC_EVENTS, 1)
         put(Calendars.CALENDAR_TIME_ZONE, TimeZone.getDefault().id)
         put(Calendars.ALLOWED_REMINDERS, "${Reminders.METHOD_DEFAULT},${Reminders.METHOD_ALERT}")
         put(Calendars.ALLOWED_AVAILABILITY, "${Events.AVAILABILITY_BUSY},${Events.AVAILABILITY_FREE}")
@@ -267,6 +277,8 @@ class CalendarBridge(private val context: Context, private val core: Core) : Mir
         val state = context.bridgeStore.data.first()
         val everything = state[versionKey] != VERSION || state[zoneKey] != zone
         val full = if (everything) calendars.keys else fresh
+        // Until finish() says it is done: a calendar half written when the app is ended is written again.
+        if (full.isNotEmpty()) forget()
         for (collection in full) {
             val calendar = calendars[collection] ?: continue
             mirror(a, calendar, collection, zone)
@@ -274,12 +286,7 @@ class CalendarBridge(private val context: Context, private val core: Core) : Mir
         return object : Pass {
             override fun write(collection: String, name: String) {
                 val calendar = calendars[collection] ?: return
-                if (collection in full) return
-                try {
-                    writeObject(a, calendar, collection, name, zone)
-                } catch (e: CoreError) {
-                    Log.w(TAG, "a change was not written to Android: ${e.javaClass.simpleName}")
-                }
+                if (collection !in full) writeOrSkip(a, calendar, collection, name, zone)
             }
 
             override suspend fun finish() {
@@ -298,22 +305,16 @@ class CalendarBridge(private val context: Context, private val core: Core) : Mir
     /** One calendar in full: every stored object written, rows of objects the store no longer has removed. */
     private fun mirror(a: AndroidAccount, calendar: Long, collection: String, zone: String) {
         val names = core.objects(collection).map { it.name }.toSet()
-        for (name in names) {
-            try {
-                writeObject(a, calendar, collection, name, zone)
-            } catch (e: CoreError) {
-                Log.w(TAG, "an event was not written to Android: ${e.javaClass.simpleName}")
-            }
-        }
-        val stale = mutableListOf<Pair<Long, String>>()
+        for (name in names) writeOrSkip(a, calendar, collection, name, zone)
+        val stale = mutableListOf<String>()
         cr.query(
             Events.CONTENT_URI.asAdapter(a),
-            arrayOf(Events._ID, Events._SYNC_ID),
+            arrayOf(Events._SYNC_ID),
             "${Events.CALENDAR_ID} = ? AND ${Events.ORIGINAL_ID} IS NULL AND ${Events._SYNC_ID} IS NOT NULL AND ${Events.DIRTY} = 0",
             arrayOf(calendar.toString()),
             null,
-        )?.use { c -> while (c.moveToNext()) if (c.getString(1) !in names) stale += c.getLong(0) to c.getString(1) }
-        for ((_, name) in stale) remove(a, calendar, name)
+        )?.use { c -> while (c.moveToNext()) c.getString(0).let { if (it !in names) stale += it } }
+        for (name in stale) remove(a, calendar, name)
     }
 
     /** The main row of `name` in `calendar`: its id and whether another app is editing it. */
@@ -331,6 +332,17 @@ class CalendarBridge(private val context: Context, private val core: Core) : Mir
         if (dirty) return
         cr.delete(Events.CONTENT_URI.asAdapter(a), "${Events.ORIGINAL_ID} = ?", arrayOf(id.toString()))
         cr.delete(ContentUris.event(id).asAdapter(a), null, null)
+    }
+
+    /** One event the core cannot map, or Android's calendar refuses, never keeps the others out. */
+    private fun writeOrSkip(a: AndroidAccount, calendar: Long, collection: String, name: String, zone: String) {
+        try {
+            writeObject(a, calendar, collection, name, zone)
+        } catch (e: CoreError) {
+            Log.w(TAG, "an event was not written to Android: ${e.javaClass.simpleName}")
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Android refused an event: ${e.javaClass.simpleName}")
+        }
     }
 
     /** Write one stored object's rows: update in place, insert what is new, drop what is gone. */

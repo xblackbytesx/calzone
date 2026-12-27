@@ -35,9 +35,12 @@ val appId = "com.xblackbytesx.calzone"
 
 android {
     namespace = appId
-    compileSdk = 37
-    // The build image installs 37.0.0; without this AGP 9.4 fetches its default
-    // (36) into the throwaway container on every build.
+    // Android 17 QPR2 (API 37.2): Compose 1.13 needs 37.1 or newer.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+    // The build image installs 37.0.0; without this AGP fetches its own default
+    // into the throwaway container on every build.
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
@@ -174,6 +177,10 @@ dependencies {
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    // Hilt 2.61 bundles a kotlin-metadata-jvm that stops at Kotlin 2.4 metadata; its
+    // hiltJavaCompile step fails on 2.5 classes without this. Drop it once Hilt catches up.
+    annotationProcessor(libs.kotlin.metadata.jvm)
+    ksp(libs.kotlin.metadata.jvm)
     implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
 
     implementation(libs.datastore.preferences)

@@ -27,7 +27,6 @@ import com.xblackbytesx.calzone.calendar.newDraft
 import com.xblackbytesx.calzone.calendar.EventSheetContent
 import com.xblackbytesx.calzone.calendar.Sheet
 import com.xblackbytesx.calzone.calendar.agendaDays
-import com.xblackbytesx.calzone.calendar.dayEntries
 import com.xblackbytesx.calzone.calendar.rememberFormats
 import com.xblackbytesx.calzone.home.CalendarPrefsContent
 import com.xblackbytesx.calzone.home.CollectionRow
@@ -44,9 +43,11 @@ import com.xblackbytesx.calzone.model.Mine
 import com.xblackbytesx.calzone.model.Occurrence
 import com.xblackbytesx.calzone.model.Report
 import com.xblackbytesx.calzone.prefs.Theme
+import com.xblackbytesx.calzone.signin.Confirm
 import com.xblackbytesx.calzone.signin.SignInContent
 import com.xblackbytesx.calzone.signin.SignInProblem
 import com.xblackbytesx.calzone.signin.SignInUi
+import com.xblackbytesx.calzone.signin.Step
 import com.xblackbytesx.calzone.sync.Problem
 import com.xblackbytesx.calzone.sync.SyncStatus
 import com.xblackbytesx.calzone.ui.Cz
@@ -70,6 +71,7 @@ private object Nothing : HomeActions {
     override fun setPush(on: Boolean) {}
     override fun setTheme(t: Theme) {}
     override fun openNetworkSettings() {}
+    override fun allowLocalNetwork() {}
     override fun openNotificationSettings() {}
     override fun allowAccess() {}
     override fun signInAgain() {}
@@ -103,6 +105,7 @@ private object NoAgenda : CalendarActions {
     override fun open(o: Occurrence) {}
     override fun closeSheet() {}
     override fun dismiss(conflict: Long) {}
+    override fun discardFor(go: Boolean) {}
     override fun refresh() {}
     override fun loadEarlier() {}
     override fun loadLater() {}
@@ -190,7 +193,6 @@ private val agenda = CalendarUi(
     anchor = today,
     from = from,
     to = to,
-    items = week,
     byDate = agendaDays(week, from, to, today).associateBy { it.date },
     days = agendaDays(week.filter { it.start >= "2026-11-08" && it.start < "2026-11-22" }, today.minusDays(3), today.plusDays(10), today),
     loading = false,
@@ -245,6 +247,11 @@ class ScreenshotTest {
     }
 
     @Test
+    fun signInConfirm() = shot("sign-in-confirm") {
+        SignInContent(SignInUi(Step.CONFIRM, confirm = Confirm("192.168.1.10:8080", https = false, replaces = "calzone.example.com")), canGoBack = true, {}, {}, {}, {})
+    }
+
+    @Test
     fun homeDark() = shot("home") { HomeContent(home, Nothing) }
 
     @Test
@@ -255,6 +262,7 @@ class ScreenshotTest {
         HomeContent(
             home.copy(
                 networkOk = false,
+                localNetworkOff = true,
                 systemAccess = false,
                 remindersSilenced = true,
                 version = "0.2.0",
@@ -312,7 +320,6 @@ class ScreenshotTest {
         CalendarContent(
             agenda.copy(
                 view = CalendarView.MONTH_DAY,
-                items = family,
                 byDate = agendaDays(family, from, to, today).associateBy { it.date },
                 dimmed = setOf("2"),
             ),
@@ -382,7 +389,7 @@ class ScreenshotTest {
     @Test
     fun dayList() = shot("day-list") {
         Box(Modifier.fillMaxSize().background(Cz.colors.canvas)) {
-            DayListContent(dayEntries(week, today), today, rememberFormats(), NoAgenda)
+            DayListContent(agendaDays(week, today, today.plusDays(1), today).single(), today, rememberFormats(), NoAgenda)
         }
     }
 

@@ -51,7 +51,7 @@ fun SearchDialog(s: SearchUi, today: LocalDate, f: Formats, actions: CalendarAct
 fun SearchContent(s: SearchUi, today: LocalDate, f: Formats, actions: CalendarActions, focus: Boolean = false) {
     val c = Cz.colors
     val focusRequester = remember { FocusRequester() }
-    if (focus) LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    if (focus) LaunchedEffect(Unit) { val _ = runCatching { focusRequester.requestFocus() } }
     Column(Modifier.fillMaxSize().background(c.canvas).safeDrawingPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = actions::closeSearch) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }

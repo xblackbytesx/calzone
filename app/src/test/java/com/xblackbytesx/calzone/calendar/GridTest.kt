@@ -140,12 +140,14 @@ class GridTest {
             c("Trip", "#00897b", "2026-11-19", "2026-11-21", allDay = true),
             c("December", "#00897b", "2026-12-02T09:00:00", "2026-12-02T10:00:00"),
         )
-        val dots = dayColors(items, monthWeeks(d("2026-11-11"), DayOfWeek.MONDAY).flatten())
+        val today = d("2026-11-15")
+        val index = agendaDays(items, d("2026-10-01"), d("2027-01-01"), today).associateBy { it.date }
+        val dots = dayColors(index, monthWeeks(d("2026-11-11"), DayOfWeek.MONDAY).flatten())
         assertEquals("each calendar once, all-day first", listOf("#3a7bd5", "#d53a7b"), dots[d("2026-11-11")])
         assertEquals(listOf("#00897b"), dots[d("2026-11-20")])
         assertEquals("the next month's days in the grid have theirs", listOf("#00897b"), dots[d("2026-12-02")])
         assertEquals(null, dots[d("2026-11-12")])
-        val list = monthDays(items, d("2026-11-25"), today = d("2026-11-15"))
+        val list = monthDays(index, d("2026-11-25"), today)
         assertEquals(listOf("2026-11-11", "2026-11-15", "2026-11-19", "2026-11-20"), list.map { it.date.toString() })
     }
 
@@ -162,9 +164,6 @@ class GridTest {
         )
         val today = d("2026-11-15")
         val index = agendaDays(items, d("2026-10-01"), d("2027-01-01"), today).associateBy { it.date }
-        val grid = monthWeeks(d("2026-11-11"), DayOfWeek.MONDAY).flatten()
-        assertEquals(dayColors(items, grid), dayColorsOf(index, grid))
-        assertEquals(monthDays(items, d("2026-11-25"), today), monthDaysOf(index, d("2026-11-25"), today))
         assertEquals(listOf("Trip"), itemsOn(index, listOf(d("2026-11-20"), d("2026-11-21"))).map { it.title })
         val week = weekOf(d("2026-11-11"), DayOfWeek.MONDAY)
         assertEquals(spans(items, week, timed = true), spans(itemsOn(index, week), week, timed = true))

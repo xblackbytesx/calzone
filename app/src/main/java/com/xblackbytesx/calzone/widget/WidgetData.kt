@@ -106,7 +106,9 @@ internal object WidgetData {
     /** The month widget's six weeks and the calendars' dots on each day. */
     fun month(s: WidgetState.Ready, first: java.time.DayOfWeek): Pair<List<List<LocalDate>>, Map<LocalDate, List<String>>> {
         val weeks = monthWeeks(s.today, first).let { w -> w + (1..(6 - w.size)).map { n -> w.last().map { it.plusWeeks(n.toLong()) } } }
-        return weeks to dayColors(s.items, weeks.flatten())
+        val days = weeks.flatten()
+        val byDate = agendaDays(s.items, days.first(), days.last().plusDays(1), s.today).associateBy { it.date }
+        return weeks to dayColors(byDate, days)
     }
 }
 

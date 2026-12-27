@@ -15,6 +15,9 @@
     <string name="signin_paste_label">Aanmeldadres</string>
     <string name="signin_http_warning">Deze server gebruikt geen https. Gebruik hem alleen op je eigen netwerk.</string>
     <string name="signin_continue">Aanmelden</string>
+    <string name="signin_confirm">Aanmelden bij %1$s?</string>
+    <string name="signin_confirm_hint">Ga alleen verder als dit je eigen CalZone-server is en je deze code zelf hebt gemaakt.</string>
+    <string name="signin_confirm_replaces">Deze telefoon gebruikt nu %1$s. De agenda\'s en contacten daarvan verdwijnen van deze telefoon, en wijzigingen die nog niet verstuurd zijn gaan verloren.</string>
     <string name="signin_not_ours">Dat is geen aanmeldcode van CalZone.</string>
     <string name="signin_used_up">Deze code is al gebruikt of verlopen. Toon een nieuwe op de pagina Apparaten.</string>
     <string name="signin_offline">De server is niet bereikbaar. Controleer het adres en of deze telefoon online is.</string>
@@ -25,6 +28,8 @@
     <string name="home_device">Deze telefoon: %1$s</string>
     <string name="network_off_title">CalZone kan het netwerk niet bereiken</string>
     <string name="network_off_body">Android geeft CalZone geen netwerk, dus elke synchronisatie blijft stil liggen. Zijn andere apps wel online, zet dan de Netwerk-toestemming van CalZone aan in de app-instellingen.</string>
+    <string name="local_network_title">CalZone kan je thuisnetwerk niet bereiken</string>
+    <string name="local_network_body">Staat je server thuis of achter een VPN, dan laat Android CalZone daar alleen bij met de toestemming Apparaten in de buurt.</string>
     <string name="network_open_settings">App-instellingen openen</string>
     <string name="signed_out_title">Deze telefoon is afgemeld</string>
     <string name="signed_out_body">De server kent deze telefoon niet meer (verwijderd op de pagina Apparaten, of het account is uitgezet). Je wijzigingen op deze telefoon blijven bewaard; meld opnieuw aan om ze te versturen.</string>

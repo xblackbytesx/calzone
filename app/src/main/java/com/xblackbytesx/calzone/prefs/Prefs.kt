@@ -26,7 +26,7 @@ data class Prefs(
      * their reminders and show in Android's calendar and the widgets.
      */
     val dimmed: Set<String> = emptySet(),
-    /** The calendar view chosen last (`AGENDA`, `DAY`, `WEEK` or `MONTH`), opened on a fresh start. */
+    /** The calendar view chosen last (a `CalendarView` name), opened on a fresh start. */
     val view: String? = null,
     /** The calendar a new event went in last, offered first next time. */
     val lastCalendar: String? = null,

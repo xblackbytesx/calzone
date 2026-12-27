@@ -1,6 +1,7 @@
 // The CameraX + ZXing scanner from the WordWarZ app (same author, GPL-3.0).
 package com.xblackbytesx.calzone.qr
 
+import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -9,8 +10,11 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -54,22 +58,34 @@ private class QrAnalyzer(private val onCode: (String) -> Unit) : ImageAnalysis.A
 @Composable
 fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
     val owner = LocalLifecycleOwner.current
-    val executor = remember { Executors.newSingleThreadExecutor() }
-    DisposableEffect(Unit) { onDispose { executor.shutdown() } }
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            PreviewView(context).also { view ->
-                val future = ProcessCameraProvider.getInstance(context)
-                future.addListener({
-                    val provider = future.get()
+    val context = LocalContext.current
+    val view = remember { PreviewView(context) }
+    val latest by rememberUpdatedState(onCode)
+    DisposableEffect(owner) {
+        val executor = Executors.newSingleThreadExecutor()
+        var provider: ProcessCameraProvider? = null
+        var gone = false
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            // Closed before the camera was ready: do not start it.
+            if (gone) return@addListener
+            // A phone without a usable back camera shows an empty square; the address can be pasted.
+            runCatching {
+                provider = future.get().also { p ->
                     val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
                     val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-                    analysis.setAnalyzer(executor, QrAnalyzer { text -> view.post { onCode(text) } })
-                    provider.unbindAll()
-                    provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-                }, ContextCompat.getMainExecutor(context))
-            }
-        },
-    )
+                    analysis.setAnalyzer(executor, QrAnalyzer { text -> view.post { if (!gone) latest(text) } })
+                    p.unbindAll()
+                    p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                }
+            }.onFailure { Log.w("CalZoneQr", "camera: ${it.javaClass.simpleName}") }
+        }, ContextCompat.getMainExecutor(context))
+        onDispose {
+            // The activity lives on after this screen: the camera must be let go here.
+            gone = true
+            provider?.unbindAll()
+            executor.shutdown()
+        }
+    }
+    AndroidView(factory = { view }, modifier = modifier)
 }

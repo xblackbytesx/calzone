@@ -274,7 +274,11 @@ class Reminders(private val context: Context, private val core: Core, private va
                 times.last = now
                 times.lockedUpTo = now
                 schedule(now)
-            }.onFailure { Log.w(TAG, "ring: ${it.javaClass.simpleName}") }
+            }.onFailure {
+                Log.w(TAG, "ring: ${it.javaClass.simpleName}")
+                // The alarm is spent: without this, nothing would ring until the next sync.
+                Alarm.fromTimes(context, now())
+            }
         }
     }
 

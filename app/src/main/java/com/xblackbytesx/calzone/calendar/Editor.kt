@@ -123,18 +123,24 @@ fun EditorDialog(ed: EditorState, calendars: List<CalendarChoice>, f: Formats, a
         )
     }
     if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(stringResource(R.string.discard_q)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = false
-                    actions.close()
-                }) { Text(stringResource(R.string.discard)) }
+        DiscardDialog(
+            onDiscard = {
+                confirm = false
+                actions.close()
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.keep_editing)) } },
+            onKeep = { confirm = false },
         )
     }
+}
+
+@Composable
+fun DiscardDialog(onDiscard: () -> Unit, onKeep: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onKeep,
+        title = { Text(stringResource(R.string.discard_q)) },
+        confirmButton = { TextButton(onClick = onDiscard) { Text(stringResource(R.string.discard)) } },
+        dismissButton = { TextButton(onClick = onKeep) { Text(stringResource(R.string.keep_editing)) } },
+    )
 }
 
 private enum class Pick { START_DATE, START_TIME, END_DATE, END_TIME, UNTIL }

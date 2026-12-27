@@ -45,9 +45,11 @@ sealed class CoreError(message: String) : Exception(message) {
  * The phone's store and sync engine (calzone-ffi, decision 48 in
  * calzone-server), typed. The ONLY user of `uniffi.calzone_ffi`; everything
  * else sees the app's models. Calls block: run them on [kotlinx.coroutines.Dispatchers.IO].
+ * The library and the store open with the first call, so making this on the
+ * main thread at start costs nothing.
  */
 class Core(path: String) {
-    private val cz: CalZone = CalZone.open(path)
+    private val cz: CalZone by lazy { CalZone.open(path) }
 
     private inline fun <T> call(block: () -> T): T = try {
         block()

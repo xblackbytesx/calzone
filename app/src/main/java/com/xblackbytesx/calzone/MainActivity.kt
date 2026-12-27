@@ -1,8 +1,10 @@
 package com.xblackbytesx.calzone
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,7 +24,6 @@ import com.xblackbytesx.calzone.calendar.requestOf
 import com.xblackbytesx.calzone.reminders.Notices
 import com.xblackbytesx.calzone.core.Core
 import com.xblackbytesx.calzone.home.HomeScreen
-import com.xblackbytesx.calzone.prefs.Prefs
 import com.xblackbytesx.calzone.prefs.PrefsStore
 import com.xblackbytesx.calzone.prefs.Theme
 import com.xblackbytesx.calzone.signin.SignInScreen
@@ -45,17 +46,28 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) {
+        // Reopened from the recent apps, Android sends the old intent again: it was handled then.
+        val again = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState != null) {
+            link = savedInstanceState.getString(LINK)
+        } else if (!again) {
             link = linkOf(intent)
             opened(intent)
         }
         setContent {
-            val p by prefs.prefs.collectAsStateWithLifecycle(Prefs())
+            // Both read before anything is drawn, so a light theme does not start dark.
+            val loaded by prefs.prefs.collectAsStateWithLifecycle(null)
             val signedIn by session.signedIn.collectAsStateWithLifecycle(null)
+            val p = loaded ?: return@setContent
             val dark = when (p.theme) {
                 Theme.DARK, Theme.BLACK -> true
                 Theme.LIGHT -> false
                 Theme.SYSTEM -> isSystemInDarkTheme()
+            }
+            // The bars' icons follow the app's theme, which need not be the phone's.
+            LaunchedEffect(dark) {
+                val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+                enableEdgeToEdge(bars, bars)
             }
             CzTheme(dark = dark, black = p.theme == Theme.BLACK) {
                 when {
@@ -90,6 +102,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** A sign-in address waiting for a yes survives a rotation. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(LINK, link)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         linkOf(intent)?.let { link = it }
@@ -104,4 +122,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun linkOf(intent: Intent?): String? = intent?.dataString?.takeIf { Core.link(it) != null }
+
+    private companion object {
+        const val LINK = "link"
+    }
 }

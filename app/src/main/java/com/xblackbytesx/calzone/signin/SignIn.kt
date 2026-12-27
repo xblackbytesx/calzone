@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -63,7 +64,9 @@ import com.xblackbytesx.calzone.account.Session
 import com.xblackbytesx.calzone.account.Signed
 import com.xblackbytesx.calzone.core.Core
 import com.xblackbytesx.calzone.core.CoreError
+import com.xblackbytesx.calzone.core.Link
 import com.xblackbytesx.calzone.net.OkHttpTransport
+import com.xblackbytesx.calzone.prefs.LocalNetwork
 import com.xblackbytesx.calzone.push.Push
 import com.xblackbytesx.calzone.qr.QrScanner
 import com.xblackbytesx.calzone.sync.SyncRunner
@@ -71,6 +74,7 @@ import com.xblackbytesx.calzone.sync.SyncWorker
 import com.xblackbytesx.calzone.ui.Cz
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.security.GeneralSecurityException
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,13 +82,29 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-enum class Step { CHOOSE, SCAN, PASTE, WORKING }
+enum class Step { CHOOSE, SCAN, PASTE, CONFIRM, WORKING }
 
 /** Why signing in failed, for the screen to word. */
 enum class SignInProblem { NOT_OURS, USED_UP, OFFLINE, OTHER }
 
-data class SignInUi(val step: Step = Step.CHOOSE, val problem: SignInProblem? = null, val done: Boolean = false)
+/** An address waiting for a yes (decision 39). */
+data class Confirm(
+    /** The server that would be signed in to, as its address really reads. */
+    val host: String,
+    val https: Boolean,
+    /** The other server this phone would leave, with what it holds; null when there is none. */
+    val replaces: String? = null,
+)
+
+data class SignInUi(
+    val step: Step = Step.CHOOSE,
+    val problem: SignInProblem? = null,
+    val confirm: Confirm? = null,
+    /** Sign-ins finished; the screen closes when it goes up. */
+    val finished: Int = 0,
+)
 
 /** This phone's name on the Devices page. */
 fun deviceName(): String = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".take(60)
@@ -99,22 +119,60 @@ class SignInViewModel @Inject constructor(
     private val _ui = MutableStateFlow(SignInUi())
     val ui: StateFlow<SignInUi> = _ui
 
-    fun step(s: Step) = _ui.update { it.copy(step = s, problem = null) }
+    /** The address the confirm step is about. */
+    private var asked: Link? = null
 
-    /** A scanned, pasted or opened sign-in address. */
+    fun step(s: Step) = _ui.update { it.copy(step = s, problem = null, confirm = null) }
+
+    /**
+     * An address scanned or pasted here. One that is not https is asked
+     * about first, unless the paste field already warned.
+     */
     fun code(text: String) {
-        val link = Core.link(text) ?: return _ui.update { it.copy(problem = SignInProblem.NOT_OURS) }
-        _ui.update { it.copy(step = Step.WORKING, problem = null) }
+        val link = Core.link(text)
+        val pasted = _ui.value.step == Step.PASTE
+        if (link != null && (pasted || link.server.startsWith("https://"))) signIn(link) else ask(link)
+    }
+
+    /** An address another app opened (decision 39): any web page or app can do that, so nothing happens without a yes. */
+    fun opened(text: String) {
+        if (_ui.value.step != Step.WORKING) ask(Core.link(text))
+    }
+
+    private fun ask(link: Link?) {
+        // The host as the client will read it: "https://my.server@elsewhere" is elsewhere.
+        val url = link?.server?.toHttpUrlOrNull() ?: return _ui.update { it.copy(problem = SignInProblem.NOT_OURS) }
+        asked = link
+        viewModelScope.launch {
+            val current = withContext(Dispatchers.IO) { runCatching { core.server() }.getOrNull() }
+            val confirm = Confirm(
+                host = if (url.port == okhttp3.HttpUrl.defaultPort(url.scheme)) url.host else "${url.host}:${url.port}",
+                https = url.isHttps,
+                replaces = current?.takeIf { it != link.server }?.substringAfter("://"),
+            )
+            _ui.update { it.copy(step = Step.CONFIRM, problem = null, confirm = confirm) }
+        }
+    }
+
+    fun confirmed() {
+        asked?.let(::signIn)
+    }
+
+    private fun signIn(link: Link) {
+        asked = null
+        _ui.update { it.copy(step = Step.WORKING, problem = null, confirm = null) }
         viewModelScope.launch {
             try {
-                val signed = withContext(Dispatchers.IO) { core.signIn(OkHttpTransport(link.server, null), link, deviceName()) }
-                session.save(Signed(link.server, signed.token))
-                runner.forget()
-                withContext(Dispatchers.IO) { AndroidAccounts.ensure(context, AndroidAccounts.nameFor(signed.account.name, link.server)) }
+                runner.exclusive {
+                    val signed = withContext(Dispatchers.IO) { core.signIn(OkHttpTransport(link.server, null), link, deviceName()) }
+                    session.save(Signed(link.server, signed.token))
+                    runner.forget()
+                    withContext(Dispatchers.IO) { AndroidAccounts.ensure(context, AndroidAccounts.nameFor(signed.account.name, link.server)) }
+                }
                 // A phone that had push keeps it: the new token needs the endpoint again.
                 if (Push.enabled(context)) Push.reregister(context)
                 SyncWorker.now(context)
-                _ui.update { it.copy(done = true) }
+                _ui.update { SignInUi(finished = it.finished + 1) }
             } catch (e: CoreError) {
                 val p = when {
                     e is CoreError.Offline -> SignInProblem.OFFLINE
@@ -122,6 +180,9 @@ class SignInViewModel @Inject constructor(
                     else -> SignInProblem.OTHER
                 }
                 _ui.update { it.copy(step = Step.CHOOSE, problem = p) }
+            } catch (_: GeneralSecurityException) {
+                // The Keystore would not seal the token.
+                _ui.update { it.copy(step = Step.CHOOSE, problem = SignInProblem.OTHER) }
             }
         }
     }
@@ -130,24 +191,35 @@ class SignInViewModel @Inject constructor(
 @Composable
 fun SignInScreen(link: String?, canGoBack: Boolean, onBack: () -> Unit, onDone: () -> Unit, vm: SignInViewModel = hiltViewModel()) {
     val ui by vm.ui.collectAsStateWithLifecycle()
-    LaunchedEffect(link) { link?.let(vm::code) }
-    LaunchedEffect(ui.done) { if (ui.done) onDone() }
+    LaunchedEffect(link) { link?.let(vm::opened) }
+    // The view model outlives this screen, so an earlier sign-in must not close it again.
+    val before = rememberSaveable { ui.finished }
+    LaunchedEffect(ui.finished) { if (ui.finished > before) onDone() }
     val context = LocalContext.current
     val cameraOk = { ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED }
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) vm.step(Step.SCAN) }
-    // Android 17: a server on the LAN or a VPN is unreachable without this; public servers work either way.
     val askLocal = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    LaunchedEffect(Unit) {
-        val perm = "android.permission.ACCESS_LOCAL_NETWORK"
-        if (Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED) askLocal.launch(perm)
+    LaunchedEffect(Unit) { if (!LocalNetwork.granted(context)) askLocal.launch(LocalNetwork.PERMISSION) }
+    val back = {
+        when {
+            // Said no to an address another app opened: back to where the person was.
+            ui.step == Step.CHOOSE || (ui.step == Step.CONFIRM && link != null && canGoBack) -> {
+                vm.step(Step.CHOOSE)
+                onBack()
+            }
+            else -> vm.step(Step.CHOOSE)
+        }
     }
+    val backShown = ui.step != Step.WORKING && (canGoBack || ui.step != Step.CHOOSE)
+    BackHandler(enabled = backShown, onBack = back)
     SignInContent(
         ui = ui,
-        canGoBack = canGoBack || ui.step != Step.CHOOSE,
-        onBack = { if (ui.step == Step.CHOOSE) onBack() else vm.step(Step.CHOOSE) },
+        canGoBack = backShown,
+        onBack = back,
         onScan = { if (cameraOk()) vm.step(Step.SCAN) else askCamera.launch(Manifest.permission.CAMERA) },
         onPaste = { vm.step(Step.PASTE) },
         onCode = vm::code,
+        onConfirm = vm::confirmed,
     )
 }
 
@@ -167,6 +239,7 @@ fun SignInContent(
     onScan: () -> Unit,
     onPaste: () -> Unit,
     onCode: (String) -> Unit,
+    onConfirm: () -> Unit = {},
 ) {
     val c = Cz.colors
     Column(Modifier.fillMaxSize().background(c.canvas).safeDrawingPadding().imePadding()) {
@@ -215,18 +288,34 @@ fun SignInContent(
                         Text(stringResource(R.string.signin_http_warning), color = c.caution, modifier = Modifier.padding(top = 6.dp))
                     }
                     Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { onCode(text) },
-                        enabled = text.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                    ) { Text(stringResource(R.string.signin_continue), fontWeight = FontWeight.Bold) }
+                    Continue(enabled = text.isNotBlank()) { onCode(text) }
+                }
+                Step.CONFIRM -> ui.confirm?.let { q ->
+                    Text(stringResource(R.string.signin_confirm, q.host), style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.signin_confirm_hint), color = c.quiet, modifier = Modifier.padding(top = 8.dp))
+                    q.replaces?.let {
+                        Text(stringResource(R.string.signin_confirm_replaces, it), color = c.danger, modifier = Modifier.padding(top = 8.dp))
+                    }
+                    if (!q.https) Text(stringResource(R.string.signin_http_warning), color = c.caution, modifier = Modifier.padding(top = 8.dp))
+                    Spacer(Modifier.height(16.dp))
+                    Continue(onClick = onConfirm)
                 }
                 Step.WORKING -> Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }
         }
     }
+}
+
+@Composable
+private fun Continue(enabled: Boolean = true, onClick: () -> Unit) {
+    val c = Cz.colors
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+    ) { Text(stringResource(R.string.signin_continue), fontWeight = FontWeight.Bold) }
 }
 
 @Composable

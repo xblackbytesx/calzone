@@ -1,6 +1,7 @@
 package com.xblackbytesx.calzone.calendar
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -65,7 +66,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,6 +105,8 @@ import com.xblackbytesx.calzone.home.conflictRows
 import com.xblackbytesx.calzone.home.explanationText
 import com.xblackbytesx.calzone.model.EventView
 import com.xblackbytesx.calzone.model.Occurrence
+import com.xblackbytesx.calzone.model.Written
+import com.xblackbytesx.calzone.prefs.LocalNetwork
 import com.xblackbytesx.calzone.prefs.Network
 import com.xblackbytesx.calzone.prefs.PrefsStore
 import com.xblackbytesx.calzone.reminders.Notices
@@ -115,6 +117,7 @@ import com.xblackbytesx.calzone.sync.SyncRunner
 import com.xblackbytesx.calzone.sync.SyncWorker
 import com.xblackbytesx.calzone.ui.Cz
 import com.xblackbytesx.calzone.ui.parseColor
+import com.xblackbytesx.calzone.ui.rememberFullSheetState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
@@ -125,6 +128,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -134,9 +138,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -157,7 +160,6 @@ data class CalendarUi(
     /** The occurrences loaded, for `[from, to)`. */
     val from: LocalDate = today,
     val to: LocalDate = today,
-    val items: List<Occurrence> = emptyList(),
     val days: List<AgendaDay> = emptyList(),
     /** [days] by date, for the grids (decision 37). */
     val byDate: DayIndex = emptyMap(),
@@ -181,6 +183,8 @@ data class CalendarUi(
     val editor: EditorState? = null,
     /** The scope question is open: for a delete, or for saving the editor. */
     val ask: Ask? = null,
+    /** Asked for from outside while the editor holds unsaved changes: discard them for it? (decision 42) */
+    val waiting: Request? = null,
     val toast: Toast? = null,
     /** A reminder is set and notifications were never asked for: ask now (decision 32). */
     val askNotifications: Boolean = false,
@@ -198,7 +202,7 @@ sealed interface Ask {
 }
 
 /** The bar at the bottom after a write: what happened, and Undo for 10 seconds (no confirm dialogs). */
-data class Toast(@androidx.annotation.StringRes val text: Int, val undo: Long? = null, val detail: String? = null, val seq: Long = System.nanoTime())
+data class Toast(@StringRes val text: Int, val undo: Long? = null, val detail: String? = null, val seq: Long = System.nanoTime())
 
 interface CalendarActions {
     fun open(o: Occurrence)
@@ -242,6 +246,9 @@ interface CalendarActions {
     fun answer(scope: String?)
     fun undo(id: Long)
     fun toastDone()
+
+    /** The answer to [CalendarUi.waiting]: discard the changes and go there, or keep editing. */
+    fun discardFor(go: Boolean)
     val editor: EditorActions
 }
 
@@ -266,8 +273,13 @@ class CalendarViewModel @Inject constructor(
     val ui: StateFlow<CalendarUi>
     private var from: LocalDate
     private var to: LocalDate
-    private val loads = Mutex()
+
+    /** Asked to load again; asked twice while loading is once more after it. */
+    private val reloads = Channel<Unit>(Channel.CONFLATED)
     private var signedOut = false
+
+    /** The last run got no answer from the server. */
+    private var offline = false
 
     init {
         // The view and date survive rotation and the system ending the app.
@@ -285,13 +297,15 @@ class CalendarViewModel @Inject constructor(
                 }
             }
         }
-        // Again after every run, and when this phone's choices change.
+        viewModelScope.launch { for (ask in reloads) load() }
+        // Again after every run, and when this phone's choices change (which is also the first load).
         viewModelScope.launch {
             runner.status.map { Triple(it.lastOk, it.running, it.problem) }.distinctUntilChanged().collect { (_, running, problem) ->
                 signedOut = problem == Problem.SIGNED_OUT
+                offline = problem == Problem.OFFLINE
                 _ui.update { it.copy(syncing = running) }
                 look()
-                reload()
+                if (!running) reload()
             }
         }
         viewModelScope.launch { prefsStore.prefs.map { Triple(it.shown, it.hidden, it.dimmed) }.distinctUntilChanged().collect { reload() } }
@@ -299,7 +313,8 @@ class CalendarViewModel @Inject constructor(
         viewModelScope.launch {
             CalendarRequests.requests.filterNotNull().collect { r ->
                 CalendarRequests.taken()
-                handle(r)
+                // Unsaved work is only closed after a yes; the latest request is the one asked about.
+                if (_ui.value.editor?.dirty == true) _ui.update { it.copy(waiting = r) } else handle(r)
             }
         }
         // The line across today moves with the clock.
@@ -308,7 +323,10 @@ class CalendarViewModel @Inject constructor(
                 val n = LocalDateTime.now()
                 delay(60_000L - n.second * 1000L - n.nano / 1_000_000L)
                 val t = LocalDateTime.now()
+                val midnight = t.toLocalDate() != _ui.value.today
                 _ui.update { it.copy(now = t.toLocalTime(), today = t.toLocalDate()) }
+                // Today is always among the days, also with nothing planned.
+                if (midnight) reload()
             }
         }
     }
@@ -326,7 +344,8 @@ class CalendarViewModel @Inject constructor(
     private fun look() {
         // Reminders set while notifications are off would never show.
         val silenced = reminders.anyComing() && !Notices.allowed(context)
-        _ui.update { it.copy(attention = signedOut || !Network.reachable(context) || !bridges.permitted() || silenced) }
+        val shutOut = offline && !LocalNetwork.granted(context)
+        _ui.update { it.copy(attention = signedOut || shutOut || !Network.reachable(context) || !bridges.permitted() || silenced) }
         viewModelScope.launch {
             val ask = silenced && !prefsStore.prefs.first().askedNotifications
             _ui.update { it.copy(askNotifications = ask) }
@@ -343,10 +362,10 @@ class CalendarViewModel @Inject constructor(
     }
 
     fun reload() {
-        viewModelScope.launch { load() }
+        reloads.trySend(Unit)
     }
 
-    private suspend fun load() = loads.withLock {
+    private suspend fun load() {
         val prefs = prefsStore.prefs.first()
         val zone = ZoneId.systemDefault()
         val (f, t) = from to to
@@ -374,29 +393,26 @@ class CalendarViewModel @Inject constructor(
                     .map { CalendarChoice(it.info.id, it.info.label, it.info.shownColor, it.info.mine.defaultAlarm) }
                 // Grouped here, not on the main thread (decision 37).
                 val days = agendaDays(items, f, t, today)
-                Loaded(items, conflicts, calendars.size > hidden.size, writable, legend, dimmed.toSet(), days, days.associateBy { it.date })
+                Loaded(conflicts, calendars.size > hidden.size, writable, legend, dimmed.toSet(), days, days.associateBy { it.date })
             }.getOrNull()
-        } ?: return@withLock
-        val (items, conflicts, any, writable, legend) = loaded
+        } ?: return
         _ui.update {
             it.copy(
                 from = f,
                 to = t,
-                items = items,
                 days = loaded.days,
                 byDate = loaded.byDate,
                 loading = false,
-                conflicts = conflicts,
-                hasCalendars = any,
-                writable = writable,
-                legend = legend,
+                conflicts = loaded.conflicts,
+                hasCalendars = loaded.any,
+                writable = loaded.writable,
+                legend = loaded.legend,
                 dimmed = loaded.dimmed,
             )
         }
     }
 
-    private data class Loaded(
-        val items: List<Occurrence>,
+    private class Loaded(
         val conflicts: List<ConflictRow>,
         val any: Boolean,
         val writable: List<CalendarChoice>,
@@ -491,7 +507,15 @@ class CalendarViewModel @Inject constructor(
         }
     }
 
+    fun discardFor(go: Boolean) {
+        val r = _ui.value.waiting ?: return
+        _ui.update { if (go) it.copy(waiting = null, editor = null) else it.copy(waiting = null) }
+        if (go) handle(r)
+    }
+
     private fun handle(r: Request) {
+        // A question about what was open before says nothing about what opens now.
+        _ui.update { it.copy(ask = null) }
         when (r) {
             is Request.Open -> openTarget(r.target, r.edit)
             is Request.Day -> {
@@ -609,8 +633,8 @@ class CalendarViewModel @Inject constructor(
         val body = changeBody(ed.draft, ed.initial, ed.isNew)
         when {
             ed.isNew -> write(R.string.added) {
-                viewModelScope.launch { prefsStore.setLastCalendar(ed.draft.collection) }
                 core.createEvent(ed.draft.collection, body.toString(), zone, newUid())
+                    .also { viewModelScope.launch { prefsStore.setLastCalendar(ed.draft.collection) } }
             }
             body.isEmpty() -> closeEditor()
             ed.recurring && !remindersOnly(body) -> _ui.update { it.copy(ask = Ask.Save) }
@@ -644,10 +668,16 @@ class CalendarViewModel @Inject constructor(
         }
     }
 
+    /** A write is under way: a second tap on Save would add the event twice. */
+    private var writing = false
+
     /** A write: on success the sheets close, the bar offers Undo, and a sync sends it (the bridge mirrors it into Android). */
-    private fun write(@androidx.annotation.StringRes done: Int, block: () -> com.xblackbytesx.calzone.model.Written) {
+    private fun write(@StringRes done: Int, block: () -> Written) {
+        if (writing) return
+        writing = true
         viewModelScope.launch {
             val r = withContext(Dispatchers.IO) { runCatching(block) }
+            writing = false
             r.onSuccess { w ->
                 _ui.update { it.copy(editor = null, sheet = null, ask = null, toast = Toast(done, undo = w.undo)) }
                 reload()
@@ -656,6 +686,8 @@ class CalendarViewModel @Inject constructor(
                 Widgets.updateSoon(context)
                 look()
                 SyncWorker.now(context)
+                // Asked for while this was being saved: nothing is left to discard.
+                discardFor(go = true)
             }.onFailure { e ->
                 _ui.update { it.copy(ask = null, toast = Toast(R.string.write_failed, detail = e.message)) }
             }
@@ -695,11 +727,6 @@ class CalendarViewModel @Inject constructor(
     }
 }
 
-private fun <T> MutableStateFlow<T>.updateAndGet(f: (T) -> T): T {
-    update(f)
-    return value
-}
-
 /** The calendar: the app's main screen (decision 23). */
 @Composable
 fun CalendarScreen(onOpenSettings: () -> Unit, vm: CalendarViewModel = hiltViewModel()) {
@@ -710,8 +737,9 @@ fun CalendarScreen(onOpenSettings: () -> Unit, vm: CalendarViewModel = hiltViewM
     LaunchedEffect(ui.askNotifications) {
         if (ui.askNotifications) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
     }
-    CalendarContent(
-        ui,
+    val openSettings by rememberUpdatedState(onOpenSettings)
+    // One object for as long as the screen lives: a new one each time would draw every row again.
+    val actions = remember(vm) {
         object : CalendarActions {
             override fun open(o: Occurrence) = vm.open(o)
             override fun closeSheet() = vm.closeSheet()
@@ -719,7 +747,7 @@ fun CalendarScreen(onOpenSettings: () -> Unit, vm: CalendarViewModel = hiltViewM
             override fun refresh() = vm.refresh()
             override fun loadEarlier() = vm.loadEarlier()
             override fun loadLater() = vm.loadLater()
-            override fun openSettings() = onOpenSettings()
+            override fun openSettings() = openSettings.invoke()
             override fun toggleCalendar(id: String) = vm.toggleCalendar(id)
             override fun setView(view: CalendarView) = vm.setView(view)
             override fun goTo(date: LocalDate) = vm.goTo(date)
@@ -737,14 +765,16 @@ fun CalendarScreen(onOpenSettings: () -> Unit, vm: CalendarViewModel = hiltViewM
             override fun answer(scope: String?) = vm.answer(scope)
             override fun undo(id: Long) = vm.undo(id)
             override fun toastDone() = vm.toastDone()
+            override fun discardFor(go: Boolean) = vm.discardFor(go)
             override val editor = object : EditorActions {
                 override fun change(d: Draft) = vm.change(d)
                 override fun quick(text: String) = vm.quick(text)
                 override fun save() = vm.save()
                 override fun close() = vm.closeEditor()
             }
-        },
-    )
+        }
+    }
+    CalendarContent(ui, actions)
 }
 
 /** The month the title names: for a week, the month most of it is in. */
@@ -897,7 +927,7 @@ fun CalendarContent(ui: CalendarUi, actions: CalendarActions) {
     if (showConflicts && ui.conflicts.isNotEmpty()) {
         ModalBottomSheet(
             onDismissRequest = { showConflicts = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            sheetState = rememberFullSheetState(),
             containerColor = c.canvas,
         ) {
             ConflictsContent(ui.conflicts, actions::dismiss)
@@ -906,7 +936,7 @@ fun CalendarContent(ui: CalendarUi, actions: CalendarActions) {
     ui.day?.let { day ->
         ModalBottomSheet(
             onDismissRequest = actions::closeDay,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            sheetState = rememberFullSheetState(),
             containerColor = c.canvas,
         ) {
             DayListContent(ui.byDate[day] ?: AgendaDay(day, emptyList()), ui.today, f, actions)
@@ -915,7 +945,7 @@ fun CalendarContent(ui: CalendarUi, actions: CalendarActions) {
     ui.sheet?.let { sheet ->
         ModalBottomSheet(
             onDismissRequest = actions::closeSheet,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            sheetState = rememberFullSheetState(),
             containerColor = c.surface,
         ) {
             EventSheetContent(sheet, ui.today, f, onEdit = actions::edit, onDelete = actions::delete) { actions.dismiss(it) }
@@ -923,6 +953,7 @@ fun CalendarContent(ui: CalendarUi, actions: CalendarActions) {
     }
     ui.search?.let { s -> SearchDialog(s, ui.today, f, actions) }
     ui.editor?.let { ed -> EditorDialog(ed, ui.writable, f, actions.editor) }
+    if (ui.waiting != null) DiscardDialog(onDiscard = { actions.discardFor(true) }, onKeep = { actions.discardFor(false) })
     when (val ask = ui.ask) {
         is Ask.Delete -> ScopeDialog(delete = true, onAnswer = actions::answer)
         Ask.Save -> ScopeDialog(delete = false, onAnswer = actions::answer)
@@ -1091,7 +1122,7 @@ private fun Initials(text: String, color: androidx.compose.ui.graphics.Color) {
     }
 }
 
-/** The event sheet, read-only for now (editing is step 4). */
+/** The event sheet: what it is, with Edit and Delete, and what a merge said about it. */
 @Composable
 fun EventSheetContent(
     sheet: Sheet,

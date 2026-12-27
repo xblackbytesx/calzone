@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -29,6 +30,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -458,7 +461,7 @@ internal fun MonthDayView(ui: CalendarUi, actions: CalendarActions, f: Formats) 
             val weeks = remember(m.year, m.monthValue, f.firstDay) {
                 monthWeeks(m, f.firstDay).let { w -> w + (1..(6 - w.size)).map { n -> w.last().map { it.plusWeeks(n.toLong()) } } }
             }
-            val dots = remember(ui.byDate, weeks) { dayColorsOf(ui.byDate, weeks.flatten()) }
+            val dots = remember(ui.byDate, weeks) { dayColors(ui.byDate, weeks.flatten()) }
             Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
                 weeks.forEach { week ->
                     Row(Modifier.fillMaxWidth().height(SMALL_ROW)) {
@@ -489,10 +492,10 @@ internal fun MonthDayView(ui: CalendarUi, actions: CalendarActions, f: Formats) 
 /** One month's days under the small month; a day tapped in it scrolls up to the top. */
 @Composable
 private fun MonthList(month: YearMonth, ui: CalendarUi, actions: CalendarActions, f: Formats) {
-    val days = remember(ui.byDate, month, ui.today) { monthDaysOf(ui.byDate, month.atDay(1), ui.today) }
+    val days = remember(ui.byDate, month, ui.today) { monthDays(ui.byDate, month.atDay(1), ui.today) }
     fun indexOf(d: LocalDate) = days.indexOfFirst { it.date >= d }.takeIf { it >= 0 } ?: (days.size - 1).coerceAtLeast(0)
     val start = if (YearMonth.from(ui.anchor) == month) ui.anchor else month.atDay(1)
-    val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = indexOf(start))
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = indexOf(start))
     val anchor = ui.anchor
     var placed by remember { mutableStateOf(anchor) }
     LaunchedEffect(anchor, days) {
@@ -500,10 +503,10 @@ private fun MonthList(month: YearMonth, ui: CalendarUi, actions: CalendarActions
         if (anchor != placed) list.animateScrollToItem(indexOf(anchor)) else list.scrollToItem(indexOf(anchor))
         placed = anchor
     }
-    androidx.compose.foundation.lazy.LazyColumn(
+    LazyColumn(
         state = list,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
     ) {
         if (days.isEmpty()) item(key = "empty") { Quiet(stringResource(R.string.month_nothing)) }
         items(days.size, key = { "d-${days[it].date}" }) { i ->

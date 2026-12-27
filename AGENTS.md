@@ -100,6 +100,18 @@ and a screenshot table. Its images are a selection of `make screenshots`
 owner's request). 71 JVM tests (a screenshot with one calendar toggled
 off), lint clean. **Device-untested**: the tap and the reload on a phone.
 
+2026-12-27: a full review (decisions 39 to 42, and fixes noted in the
+code). The bridges, a called-off sync and the sign-in question now have
+JVM tests (`BridgesTest` runs the real core against a made-up contacts
+provider). **Device-untested**: the confirm step, the camera being let go,
+push registration by WorkManager, the status bar's icons.
+
+2026-12-27, after the review: AGP 9.5.3, Kotlin 2.5.0, KSP 2.3.15, Compose
+BOM 2026.12.00, Hilt 2.61 (with `kotlin-metadata-jvm` on the processor path
+until Hilt reads Kotlin 2.5 metadata), compileSdk 37.2, Gradle 9.9.4: the
+versions of Truedroid. Sheets take their state from `ui/Sheets.kt`. An
+ignored result is written `val _ =`, or Kotlin 2.5 warns. Device-untested.
+
 ## Build and verify
 
 Docker only (`make`); both repos must be checked out side by side.
@@ -129,7 +141,7 @@ is not pushed) and runs the JVM tests and lint. Releases:
 are in `docs/switch-over.md`.
 
 Agent sandbox: Temurin 21 (`/opt/java`), a scratchpad SDK (cmdline-tools
-16111833, android-37.0, build-tools 37.0.0) and Gradle 9.8.0 with an init
+16111833, android-37.2, build-tools 37.0.0) and Gradle 9.9.4 with an init
 script that moves `buildDir` out of the repo and `--project-cache-dir` into
 the scratchpad; `ANDROID_HOME` from the environment, never a
 `local.properties`. The core comes from `HOST_ONLY=1
@@ -153,8 +165,8 @@ kotlinx.serialization, Compose Material 3, WorkManager, JNA for UniFFI.
 | `bridge/Bridges.kt` | Both bridges around a run: their outbound halves, then one pass over the store's change log (decision 17) |
 | `bridge/CalendarBridge.kt`, `bridge/Columns.kt` | The calendar bridge (decision 13); `columns` and `colorInt` are pure and tested |
 | `bridge/ContactsBridge.kt`, `bridge/ContactColumns.kt` | The contacts bridge (decisions 17 to 21); `dataRows` and `contactOf` are pure and tested |
-| `push/Push.kt` | UnifiedPush: endpoint and keys to the server, decrypted notices start a sync |
-| `prefs/` | Theme and which collections this phone shows; `Network` (reachable, the app's settings page) |
+| `push/Push.kt` | UnifiedPush: endpoint and keys to the server (`PushWorker`), decrypted notices start a sync |
+| `prefs/` | Theme and which collections this phone shows; `Network` (reachable, the app's settings page), `LocalNetwork` (its permission) |
 | `signin/SignIn.kt`, `qr/Qr.kt` | Sign-in (scan, paste), CameraX + ZXing scanner |
 | `calendar/CalendarScreen.kt` | The main screen (stateless `CalendarContent`): top bar, view menu, date picker, the agenda, the day's list, the event sheet, `CalendarViewModel` |
 | `calendar/Draft.kt`, `calendar/Editor.kt` | The editor's form and what it sends (`changeBody`, pure, tested), the editor screen, the scope question |
@@ -497,6 +509,29 @@ Settled 2026-11-13 (the owner's request):
     reminders, shows in Android's calendar and the widgets, is found by
     search and can take new events. This is not "hide everywhere" in
     Settings, which leaves out the calendar altogether.
+
+Settled 2026-12-27 (the review):
+
+39. **An address from outside asks first.** Any web page or app can open
+    `/link/czl_...`, and signing in to another server wipes the store. So
+    an address another app opened never signs in by itself: the screen
+    names the host as the HTTP client reads it, says which server it
+    replaces, and warns without https. A scanned `http://` address asks
+    too; other scanned and pasted ones sign in at once.
+40. **The home network, said plainly.** When the server does not answer
+    and Android 17's local network permission is off, Settings shows a
+    card with "Allow" (the app's settings page once Android stops
+    asking) and the gear its red dot.
+41. **A run is whole.** A run that started finishes, also when Android
+    calls it off; signing in and out wait for it (`SyncRunner.exclusive`).
+    The change log is forgotten only after both bridges finished, and a
+    bridge that fails anywhere in its pass writes everything again next
+    time. One event or contact Android refuses is logged and skipped.
+    Push registration is a `PushWorker`, so it survives being offline.
+42. **Nothing from outside closes unsaved work.** A notification, widget
+    or other app asking for something while the editor has changes gets the
+    editor's own "Discard your changes?"; "Keep editing" drops the request.
+    An editor without changes makes way at once.
 
 ## Invariants
 

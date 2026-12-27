@@ -158,36 +158,9 @@ fun spans(items: List<Occurrence>, days: List<LocalDate>, timed: Boolean): List<
     }
 }
 
-/** The events of `day` in agenda order, for the list a day opens (month view, "+2"). */
-fun dayEntries(items: List<Occurrence>, day: LocalDate): AgendaDay =
-    agendaDays(items, day, day.plusDays(1), day).firstOrNull() ?: AgendaDay(day, emptyList())
-
 /** Where the hours open: an hour and a half before now on today, else 7:00. */
 fun openingMinute(today: Boolean, now: LocalTime): Int =
     if (today) (now.toSecondOfDay() / 60 - 90).coerceIn(0, 16 * 60) else 7 * 60
-
-/**
- * The colors of the calendars with something on each of `days`, for the
- * small month's dots: each calendar once, in the order its first event
- * of the day comes, at most `max`.
- */
-fun dayColors(items: List<Occurrence>, days: List<LocalDate>, max: Int = 3): Map<LocalDate, List<String>> {
-    if (days.isEmpty()) return emptyMap()
-    val first = days.min()
-    val last = days.max()
-    val out = linkedMapOf<LocalDate, MutableList<String>>()
-    for (day in agendaDays(items, first, last.plusDays(1), first.minusDays(1))) {
-        val colors = day.entries.map { it.occurrence.color }.distinct().take(max)
-        if (colors.isNotEmpty()) out[day.date] = colors.toMutableList()
-    }
-    return out
-}
-
-/** The days of `month` with something on them, and today when it is in the month: the list under the small month. */
-fun monthDays(items: List<Occurrence>, month: LocalDate, today: LocalDate): List<AgendaDay> {
-    val first = month.withDayOfMonth(1)
-    return agendaDays(items, first, first.plusMonths(1), today)
-}
 
 /**
  * The loaded days by date (decision 37): built once per load, off the main
@@ -200,14 +173,18 @@ typealias DayIndex = Map<LocalDate, AgendaDay>
 fun itemsOn(index: DayIndex, days: List<LocalDate>): List<Occurrence> =
     days.flatMap { d -> index[d]?.entries.orEmpty().map { it.occurrence } }.distinct()
 
-/** As [dayColors], from the index. */
-fun dayColorsOf(index: DayIndex, days: List<LocalDate>, max: Int = 3): Map<LocalDate, List<String>> =
+/**
+ * The colors of the calendars with something on each of `days`, for the
+ * small month's dots: each calendar once, in the order its first event
+ * of the day comes, at most `max`.
+ */
+fun dayColors(index: DayIndex, days: List<LocalDate>, max: Int = 3): Map<LocalDate, List<String>> =
     days.mapNotNull { d ->
         index[d]?.entries?.map { it.occurrence.color }?.distinct()?.take(max)?.takeIf { it.isNotEmpty() }?.let { d to it }
     }.toMap()
 
-/** As [monthDays], from the index. */
-fun monthDaysOf(index: DayIndex, month: LocalDate, today: LocalDate): List<AgendaDay> {
+/** The days of `month` with something on them, and today when it is in the month: the list under the small month. */
+fun monthDays(index: DayIndex, month: LocalDate, today: LocalDate): List<AgendaDay> {
     val first = month.withDayOfMonth(1)
     return (0 until month.lengthOfMonth()).mapNotNull { i ->
         val d = first.plusDays(i.toLong())

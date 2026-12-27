@@ -13,15 +13,18 @@ on:
     branches: ['**']
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     # No `container:`: JS actions need node, which the runner image has.
     runs-on: ubuntu-latest
     env:
       CMDLINE_TOOLS_VERSION: "16111833"
-      ANDROID_PLATFORM: android-37.0
+      ANDROID_PLATFORM: android-37.2
       BUILD_TOOLS_VERSION: "37.0.0"
-      GRADLE_VERSION: "9.8.0"
+      GRADLE_VERSION: "9.9.4"
       ANDROID_HOME: /opt/android-sdk
       ANDROID_SDK_ROOT: /opt/android-sdk
       CORE_DIR: core-src

@@ -18,6 +18,9 @@
     <string name="signin_paste_label">Sign-in address</string>
     <string name="signin_http_warning">This server does not use https. Use it only on your own network.</string>
     <string name="signin_continue">Sign in</string>
+    <string name="signin_confirm">Sign in to %1$s?</string>
+    <string name="signin_confirm_hint">Only continue if this is your own CalZone server and you made this code yourself.</string>
+    <string name="signin_confirm_replaces">This phone now uses %1$s. Its calendars and contacts leave this phone, and changes not sent yet are lost.</string>
     <string name="signin_not_ours">That is not a CalZone sign-in code.</string>
     <string name="signin_used_up">This code is used up or has expired. Show a new one on the Devices page.</string>
     <string name="signin_offline">The server could not be reached. Check the address and that this phone is online.</string>
@@ -28,6 +31,8 @@
     <string name="home_device">This phone: %1$s</string>
     <string name="network_off_title">CalZone cannot reach the network</string>
     <string name="network_off_body">Android shows CalZone no network, so it holds every sync without saying so. If other apps are online, turn on CalZone\'s Network permission in its app settings.</string>
+    <string name="local_network_title">CalZone can\'t reach your home network</string>
+    <string name="local_network_body">If your server is at home or behind a VPN, Android only lets CalZone reach it with the Nearby devices permission.</string>
     <string name="network_open_settings">Open app settings</string>
     <string name="signed_out_title">This phone was signed out</string>
     <string name="signed_out_body">The server no longer knows this phone (it was removed on the Devices page, or the account was disabled). Your changes on this phone are kept; sign in again to send them.</string>

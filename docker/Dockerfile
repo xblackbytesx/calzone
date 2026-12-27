@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
 #
 # Reproducible Android build image for CalZone (mirrors wordwarz).
-# JDK 21 + Android SDK (API 37 / Android 17) + Gradle 9.8.0.
+# JDK 21 + Android SDK (API 37.2) + Gradle 9.9.4.
 #
 FROM eclipse-temurin:21-jdk AS android-sdk
 
 ARG CMDLINE_TOOLS_VERSION=16111833
-ARG ANDROID_PLATFORM=android-37.0
+ARG ANDROID_PLATFORM=android-37.2
 ARG BUILD_TOOLS_VERSION=37.0.0
-ARG GRADLE_VERSION=9.8.0
+ARG GRADLE_VERSION=9.9.4
 
 ENV ANDROID_HOME=/opt/android-sdk \
     ANDROID_SDK_ROOT=/opt/android-sdk \

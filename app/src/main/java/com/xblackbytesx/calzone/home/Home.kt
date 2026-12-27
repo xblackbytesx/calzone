@@ -39,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -79,6 +78,10 @@ import com.xblackbytesx.calzone.core.Core
 import com.xblackbytesx.calzone.model.Account
 import com.xblackbytesx.calzone.model.ConflictDetail
 import com.xblackbytesx.calzone.model.Mine
+import com.xblackbytesx.calzone.model.ObjectMeta
+import com.xblackbytesx.calzone.model.StoredCollection
+import com.xblackbytesx.calzone.net.OkHttpTransport
+import com.xblackbytesx.calzone.prefs.LocalNetwork
 import com.xblackbytesx.calzone.prefs.Network
 import com.xblackbytesx.calzone.prefs.Prefs
 import com.xblackbytesx.calzone.prefs.PrefsStore
@@ -93,6 +96,8 @@ import com.xblackbytesx.calzone.sync.SyncWorker
 import com.xblackbytesx.calzone.ui.Cz
 import com.xblackbytesx.calzone.ui.czSwitchColors
 import com.xblackbytesx.calzone.ui.parseColor
+import com.xblackbytesx.calzone.ui.rememberFullSheetState
+import com.xblackbytesx.calzone.widget.Widgets
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
@@ -101,10 +106,13 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -150,9 +158,9 @@ data class ConflictRow(
 )
 
 /** Every conflict to tell the person about, newest first, in plain words. */
-fun conflictRows(core: Core, collections: List<com.xblackbytesx.calzone.model.StoredCollection>): List<ConflictRow> {
+fun conflictRows(core: Core, collections: List<StoredCollection>): List<ConflictRow> {
     val labels = collections.associate { it.info.id to it.info.label }
-    val metas = mutableMapOf<String, List<com.xblackbytesx.calzone.model.ObjectMeta>>()
+    val metas = mutableMapOf<String, List<ObjectMeta>>()
     return core.conflicts().map { c ->
         val body = when (val d = c.detail) {
             is ConflictDetail.Rejected -> d.body
@@ -170,6 +178,8 @@ data class HomeUi(
     val server: String? = null,
     val status: SyncStatus = SyncStatus(),
     val networkOk: Boolean = true,
+    /** The server did not answer, and Android keeps CalZone off the home network: likely why (decision 40). */
+    val localNetworkOff: Boolean = false,
     val calendars: List<CollectionRow> = emptyList(),
     val books: List<CollectionRow> = emptyList(),
     val pending: Int = 0,
@@ -192,6 +202,7 @@ interface HomeActions {
     fun setPush(on: Boolean)
     fun setTheme(t: Theme)
     fun openNetworkSettings()
+    fun allowLocalNetwork()
     fun openNotificationSettings()
     fun allowAccess()
     fun signInAgain()
@@ -199,13 +210,19 @@ interface HomeActions {
 }
 
 /** The phone's own state, read on every resume. */
-private data class Device(val networkOk: Boolean = true, val push: PushState = PushState.OFF, val access: Boolean = true, val silenced: Boolean = false)
+private data class Device(
+    val networkOk: Boolean = true,
+    val localNetwork: Boolean = true,
+    val push: PushState = PushState.OFF,
+    val access: Boolean = true,
+    val silenced: Boolean = false,
+)
 
 /** What the store holds, read in one go on the IO thread. */
 private data class Loaded(
     val account: Account?,
     val server: String?,
-    val collections: List<com.xblackbytesx.calzone.model.StoredCollection>,
+    val collections: List<StoredCollection>,
     val counts: Map<String, Int>,
     val conflicts: List<ConflictRow>,
 )
@@ -229,14 +246,14 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             combine(loaded, runner.status, prefsStore.prefs, device) { l, s, p, d -> build(l, s, p, d) }.collect { _ui.value = it }
         }
-        // Reload the store after every run (and once now).
+        // Reload the store after every run (the screen's own resume does the first).
         viewModelScope.launch {
-            runner.status.map { it.lastOk to it.running }.distinctUntilChanged().collect { reload() }
+            runner.status.map { it.running }.distinctUntilChanged().drop(1).filterNot { it }.collect { reload() }
         }
     }
 
     private fun build(l: Loaded?, s: SyncStatus, p: Prefs, d: Device): HomeUi {
-        fun row(sc: com.xblackbytesx.calzone.model.StoredCollection): CollectionRow {
+        fun row(sc: StoredCollection): CollectionRow {
             val c = sc.info
             return CollectionRow(
                 id = c.id,
@@ -262,6 +279,7 @@ class HomeViewModel @Inject constructor(
             server = l?.server,
             status = s,
             networkOk = d.networkOk,
+            localNetworkOff = d.networkOk && !d.localNetwork && s.problem == Problem.OFFLINE,
             calendars = cols.filter { it.info.isCalendar }.map(::row),
             books = cols.filter { !it.info.isCalendar }.map(::row),
             pending = cols.sumOf { it.pending },
@@ -293,7 +311,13 @@ class HomeViewModel @Inject constructor(
             Push.enabled(context) -> PushState.ON
             else -> PushState.OFF
         }
-        device.value = Device(Network.reachable(context), push, bridges.permitted(), reminders.anyComing() && !Notices.allowed(context))
+        device.value = Device(
+            networkOk = Network.reachable(context),
+            localNetwork = LocalNetwork.granted(context),
+            push = push,
+            access = bridges.permitted(),
+            silenced = reminders.anyComing() && !Notices.allowed(context),
+        )
     }
 
     /**
@@ -314,8 +338,7 @@ class HomeViewModel @Inject constructor(
     fun setShown(id: String, show: Boolean) {
         viewModelScope.launch {
             prefsStore.setShown(id, show)
-            // The bridges add or remove it in Android.
-            SyncWorker.now(context)
+            looksChanged()
         }
     }
 
@@ -323,11 +346,18 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { core.setMine(id, mine) } }
             reload()
-            SyncWorker.now(context)
+            looksChanged()
         }
     }
 
-    /** Calendar and contacts access was just granted (or not), in part or in full. */
+    /** Which calendars show, or how: reminders and widgets at once, Android's calendar and contacts (the bridges) with the next run. */
+    private suspend fun looksChanged() {
+        reminders.reschedule()
+        Widgets.updateSoon(context)
+        SyncWorker.now(context)
+    }
+
+    /** Access was just granted (or not), in part or in full. */
     fun accessAnswered() {
         look()
         SyncWorker.now(context)
@@ -362,16 +392,24 @@ class HomeViewModel @Inject constructor(
      */
     fun signOut() {
         viewModelScope.launch {
-            val s = session.current()
-            withContext(Dispatchers.IO) {
-                Push.disable(context)
-                s?.let { runCatching { core.signOut(it.transport) } }
-                AndroidAccounts.remove(context)
+            // Between runs, and to the end: half signed out would leave calendars behind.
+            withContext(NonCancellable) {
+                runner.exclusive {
+                    val s = session.current()
+                    withContext(Dispatchers.IO) {
+                        Push.disable(context)
+                        // Without a readable token the server cannot be told, but the store still goes.
+                        val _ = runCatching { core.signOut(s?.transport ?: OkHttpTransport(core.server().orEmpty(), null)) }
+                        AndroidAccounts.remove(context)
+                    }
+                    reminders.forget()
+                    runner.forget()
+                    prefsStore.clearChoices()
+                    session.forget()
+                }
+                // They still show the calendars that were just removed.
+                Widgets.updateSoon(context)
             }
-            reminders.forget()
-            runner.forget()
-            prefsStore.clearChoices()
-            session.forget()
         }
     }
 }
@@ -382,6 +420,14 @@ fun HomeScreen(onSignInAgain: () -> Unit, onBack: () -> Unit, vm: HomeViewModel 
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val askAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.accessAnswered() }
+    val askLocal = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) {
+            vm.accessAnswered()
+        } else if ((context as? Activity)?.shouldShowRequestPermissionRationale(LocalNetwork.PERMISSION) == false) {
+            // Android no longer asks after two refusals: its settings page is the only way left.
+            context.startActivity(Network.appSettings(context))
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.look()
         vm.refreshAccount()
@@ -399,6 +445,7 @@ fun HomeScreen(onSignInAgain: () -> Unit, onBack: () -> Unit, vm: HomeViewModel 
             }
             override fun setTheme(t: Theme) = vm.setTheme(t)
             override fun openNetworkSettings() = context.startActivity(Network.appSettings(context))
+            override fun allowLocalNetwork() = askLocal.launch(LocalNetwork.PERMISSION)
             override fun openNotificationSettings() = context.startActivity(
                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -448,6 +495,13 @@ fun HomeContent(ui: HomeUi, actions: HomeActions, onBack: (() -> Unit)? = null) 
             item {
                 Banner(Icons.Rounded.CloudOff, stringResource(R.string.network_off_title), stringResource(R.string.network_off_body), c.caution) {
                     OutlinedButton(onClick = actions::openNetworkSettings) { Text(stringResource(R.string.network_open_settings)) }
+                }
+            }
+        }
+        if (ui.localNetworkOff) {
+            item {
+                Banner(Icons.Rounded.CloudOff, stringResource(R.string.local_network_title), stringResource(R.string.local_network_body), c.caution) {
+                    Button(onClick = actions::allowLocalNetwork) { Text(stringResource(R.string.access_allow)) }
                 }
             }
         }
@@ -506,7 +560,7 @@ fun HomeContent(ui: HomeUi, actions: HomeActions, onBack: (() -> Unit)? = null) 
     ui.calendars.firstOrNull { it.id == editing }?.let { row ->
         ModalBottomSheet(
             onDismissRequest = { editing = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            sheetState = rememberFullSheetState(),
             containerColor = c.canvas,
         ) {
             CalendarPrefsContent(row) { mine ->

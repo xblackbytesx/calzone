@@ -4,7 +4,7 @@
          Class.forName finds it (API 33+) and fall back to JNA's cleaner
          below that; lint cannot see the check. -->
     <issue id="NewApi">
-        <ignore regexp="uniffi/calzone_ffi/wordwarz_ffi\.kt" />
+        <ignore regexp="uniffi/calzone_ffi/calzone_ffi\.kt" />
     </issue>
     <!-- aapt2 still needs the adaptive icon under mipmap-anydpi-v26, even at
          minSdk 35 (moving it breaks the build). -->
