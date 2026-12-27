@@ -119,6 +119,10 @@ absurd durations and deep nesting are refused instead of crashing), and
 birthdays from the server's Birthdays calendar show the age. Local builds
 need `make core` first.
 
+2026-12-27, v0.5.2: core v0.11.2 (calzone-server decision 61: Rust 1.100.1,
+rusqlite 0.43 with a SQLite that has a security fix). No app code changed,
+same bindings.
+
 ## Build and verify
 
 Docker only (`make`); both repos must be checked out side by side.
