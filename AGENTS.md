@@ -111,6 +111,7 @@ BOM 2026.12.00, Hilt 2.61 (with `kotlin-metadata-jvm` on the processor path
 until Hilt reads Kotlin 2.5 metadata), compileSdk 37.2, Gradle 9.9.4: the
 versions of Truedroid. Sheets take their state from `ui/Sheets.kt`. An
 ignored result is written `val _ =`, or Kotlin 2.5 warns. Device-untested.
+Both are released as v0.5.0, on the same core (v0.7.0).
 
 ## Build and verify
 

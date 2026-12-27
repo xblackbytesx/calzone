@@ -101,7 +101,8 @@ on the phone, and sync with your own server.
    ideally through [Obtainium](https://github.com/ImranR98/Obtainium) so
    updates arrive by themselves. Add this repo's address in Obtainium.
 3. On CalZone's website, go to Settings, Devices and add this phone. Then
-   scan the QR code in the app, or with the phone's camera.
+   scan the QR code in the app, or with the phone's camera (CalZone then
+   asks before it signs in).
 
 Moving a phone over from DAVx5:
 [docs/switch-over.md](docs/switch-over.md).
