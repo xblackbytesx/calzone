@@ -113,6 +113,12 @@ versions of Truedroid. Sheets take their state from `ui/Sheets.kt`. An
 ignored result is written `val _ =`, or Kotlin 2.5 warns. Device-untested.
 Both are released as v0.5.0, on the same core (v0.7.0).
 
+2026-12-27, v0.5.1: core v0.11.1, no app code changed and the same
+bindings. The core's review fixes come along (calzone-server decision 60:
+absurd durations and deep nesting are refused instead of crashing), and
+birthdays from the server's Birthdays calendar show the age. Local builds
+need `make core` first.
+
 ## Build and verify
 
 Docker only (`make`); both repos must be checked out side by side.
